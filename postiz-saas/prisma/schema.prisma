@@ -1,0 +1,139 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum PostStatus {
+  DRAFT
+  SCHEDULED
+  PUBLISHED
+  FAILED
+}
+
+enum Platform {
+  X
+  LINKEDIN
+  INSTAGRAM
+  TIKTOK
+  YOUTUBE
+  FACEBOOK
+  THREADS
+}
+
+model Workspace {
+  id        String    @id @default(cuid())
+  name      String
+  createdAt DateTime  @default(now())
+  channels  Channel[]
+  members   Member[]
+}
+
+model Member {
+  id          String    @id @default(cuid())
+  email       String
+  role        String    @default("owner") // owner | editor | viewer
+  workspace   Workspace @relation(fields: [workspaceId], references: [id])
+  workspaceId String
+  createdAt   DateTime  @default(now())
+}
+
+// A connected social account
+model Channel {
+  id            String     @id @default(cuid())
+  workspace     Workspace  @relation(fields: [workspaceId], references: [id])
+  workspaceId   String
+  platform      Platform
+  displayName   String
+  externalId    String // id of the account on the platform
+  accessToken   String // encrypted at rest in a real deployment
+  refreshToken  String?
+  connectedAt   DateTime   @default(now())
+  historySeeded Boolean    @default(false) // whether the 90-day backfill has run
+  posts         Post[]
+  baseline      AccountBaseline?
+}
+
+model Post {
+  id            String       @id @default(cuid())
+  channel       Channel      @relation(fields: [channelId], references: [id])
+  channelId     String
+  content       String
+  mediaUrls     String[]     @default([])
+  status        PostStatus   @default(DRAFT)
+  scheduledFor  DateTime?
+  publishedAt   DateTime?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  prediction    PostPrediction?
+  outcome       PostOutcome?
+  features      PredictionFeature?
+  feedbackEvents FeedbackEvent[]
+}
+
+// Live/cached prediction for a draft or scheduled post
+model PostPrediction {
+  id                 String   @id @default(cuid())
+  post               Post     @relation(fields: [postId], references: [id])
+  postId             String   @unique
+  predictedPercentile Int      // 0-100, "top X%" framing derived from 100 - this
+  confidenceScore    Float    // 0-1
+  sampleSize         Int      // how many historical posts backed this prediction
+  explanationText    String
+  predictedBestHour  Int?     // 0-23, in the account's local time
+  createdAt          DateTime @default(now())
+}
+
+// Actual results pulled after publish, reconciled against the prediction
+model PostOutcome {
+  id                String   @id @default(cuid())
+  post              Post     @relation(fields: [postId], references: [id])
+  postId            String   @unique
+  actualMetrics     Json     // { likes, comments, shares, reach, ... }
+  actualPercentile  Int
+  pulledAt          DateTime @default(now())
+}
+
+// Rolling comparison-set stats per channel, recomputed on a schedule
+model AccountBaseline {
+  id              String   @id @default(cuid())
+  channel         Channel  @relation(fields: [channelId], references: [id])
+  channelId       String   @unique
+  postCount       Int      @default(0)
+  engagementByHour Json    // { "0": avg, "1": avg, ... "23": avg }
+  engagementByFormat Json  // { "text": avg, "image": avg, "video": avg, "link": avg }
+  avgEngagement   Float    @default(0)
+  stdDevEngagement Float   @default(0)
+  updatedAt       DateTime @updatedAt
+}
+
+// Versioned feature snapshot per post, so scoring can be retrained/debugged
+// without re-deriving history from raw platform data.
+model PredictionFeature {
+  id            String   @id @default(cuid())
+  post          Post     @relation(fields: [postId], references: [id])
+  postId        String   @unique
+  length        Int
+  mediaType     String   // none | image | video | link
+  hashtagCount  Int
+  mentionCount  Int
+  postHour      Int
+  dayOfWeek     Int
+  topicTag      String?
+  featureVersion Int     @default(1)
+  createdAt     DateTime @default(now())
+}
+
+// User reactions to a prediction — the training signal for whether
+// predictions actually change behavior.
+model FeedbackEvent {
+  id        String   @id @default(cuid())
+  post      Post     @relation(fields: [postId], references: [id])
+  postId    String
+  eventType String   // published_despite_low_score | edited_after_explanation | ignored
+  createdAt DateTime @default(now())
+}
